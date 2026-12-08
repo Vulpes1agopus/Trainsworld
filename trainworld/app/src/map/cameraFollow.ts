@@ -5,6 +5,7 @@
 // to the train's next trip (map/trainFollow.ts) keeps the selection's identity through `rebaseFollow`.
 
 import { signal } from "@preact/signals";
+import { LngLat, type CameraUpdateTransformFunction } from "maplibre-gl";
 import { clock } from "../game/clock";
 import { display, selection } from "../game/ui";
 import type { Selection } from "../game/types";
@@ -34,13 +35,21 @@ function whereIs(s: Train): [number, number] | null {
   return at ? toLngLat(at.x, at.y) : null;
 }
 
-/** Runs after each overlay draw while following: the map's centre onto the train. */
+/** Recenter inside MapLibre's zoom update so the animation can keep running. */
+const followZoom: CameraUpdateTransformFunction = ({ zoom }) => {
+  const map = live.map, s = followed;
+  if (!map || !s || (!map.isZooming() && zoom === map.getZoom())) return {};
+  const p = whereIs(s);
+  return p ? { center: new LngLat(...p) } : {};
+};
+
+/** Recenters on each overlay draw when MapLibre is idle. */
 function frame() {
   const map = live.map, s = followed;
   if (!map || !s) return;
   const p = whereIs(s);
   if (!p) return stopFollow();
-  // a gesture's own easing (a scroll zoom) is left to finish; the centre is taken back after it
+  // A jump would interrupt the initial glide or a running zoom animation.
   if (map.isMoving()) return;
   const c = map.project(p), size = map.getCanvas().getBoundingClientRect();
   if (Math.hypot(c.x - size.width / 2, c.y - size.height / 2) < 0.5) return;
@@ -57,6 +66,7 @@ export function startFollow() {
   if (!p) { followed = null; return; }
   following.value = true;
   ov.afterDraw = frame;
+  map.setTransformCameraUpdate(followZoom);
   map.on("dragstart", onDrag);
   map.on("movestart", onMoveStart);
   // zooming keeps the train in the middle
@@ -78,6 +88,7 @@ export function stopFollow() {
   following.value = false;
   if (ov?.afterDraw === frame) ov.afterDraw = null;
   if (!map) return;
+  map.setTransformCameraUpdate(null);
   map.off("dragstart", onDrag);
   map.off("movestart", onMoveStart);
   map.scrollZoom.disable();

@@ -801,7 +801,7 @@ station's panel once it is a station's stop).
   moves; a double click on a train on the map starts it too (no zoom, a finger's double tap included). It runs from
   the overlay's `afterDraw` hook, which is set only while following (no other per-frame cost), and every frame is
   drawn meanwhile, as while the camera moves. The first move is a 350 ms glide; after it the centre is set each draw.
-  Scroll and pinch zoom turn about the centre while following. It ends on a drag or arrow key, a second press,
+  Scroll, pinch and button zooms stay centred on the moving train throughout the animation. Following ends on a drag or arrow key, a second press,
   closing the panel or picking anything else, zooming out to where trains are not drawn, trains switched off, or the
   train leaving service; a hand-over to the next trip (above) keeps it.
 
