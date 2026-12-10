@@ -8,7 +8,7 @@ import { count, length, unitMetres, unitShort } from "../game/format";
 import { activeCity, getWorldFrame, worldFrameEpoch } from "../game/cities";
 import { cellModes, cityCells, demandView } from "../game/demand";
 import { metresBetween } from "../game/walks";
-import { stationKind, stationOnTram, tool } from "../game/ui";
+import { stationKind, stationOnTram, stationOneTrack, tool } from "../game/ui";
 import { CORRIDOR_M } from "./busLayer";
 import { newStationName, trackDirection } from "./stationNames";
 import { clicksMoved, edit, rightHand, say, stationNames, world } from "../game/world";
@@ -556,7 +556,7 @@ export function checkGhost(tk: Tools) {
   const spots=tk.alts.length?tk.alts:[h];
   const platform=tk.platFor(h), lay=layout(tk, w);
   const id=(s:Spot)=>s.kind==="node"?`n${s.node}`:`e${s.edge}`;
-  const scope=`${platform}:${w.version}`;
+  const scope=`${platform}:${w.version}:${stationOneTrack.peek()}`;
   if (tk.tried.scope!==scope) tk.tried={scope,at:new Map()};
   const tried=tk.tried.at;
   // the worker's answer for tk track from a spot within KNOWN_PX of tk one: a refusal the
@@ -567,11 +567,20 @@ export function checkGhost(tk: Tools) {
     const [ax,ay]=tk.screen(r.lx,r.ly), [bx,by]=tk.screen(s.lx,s.ly);
     return Math.hypot(ax-bx,ay-by)<=KNOWN_PX ? r.issues : undefined;
   };
+  const reusable=(s:Spot)=>{
+    const issues=known(s);
+    return issues?.includes("PlatformCrossing") ? undefined : issues;
+  };
   const cand=(s:Spot):Candidate=>s.kind==="node"?{kind:"node",node:s.node}:{kind:"edge",edge:s.edge,frac:fractionAlong(n.edgePts.get(s.edge)??[],s.lx,s.ly)};
   const roomOf=(s:Spot)=>roomSnap(tk, s);
-  const g=likelyFirst(spots,(s)=>known(s)||layoutIssues(cand(s),platform,lay),roomOf);
+  const g=likelyFirst(spots,(s)=>reusable(s)||layoutIssues(cand(s),platform,lay),roomOf);
   let guess:Verdict={key,spot:g.spot??spots[0],ok:!!g.spot,why:g.spot?"":describeIssues(g.issues,undefined,undefined,true)||tr("tools.cannotPlace")};
-  if (spots.length>=HOLD_AT && !(g.spot?known(g.spot)===null:spots.every((s)=>known(s)))) {
+  const crossing=g.spot && known(g.spot);
+  if (crossing?.includes("PlatformCrossing")) {
+    // The drawn crossing marks can lag the worker. Keep its warning while checking the new spot,
+    // since a small move can also carry the platform clear of the crossing.
+    guess={...guess,ok:false,why:describeIssues(crossing,undefined,undefined,true)||tr("tools.cannotPlace"),held:true};
+  } else if (spots.length>=HOLD_AT && !(g.spot?reusable(g.spot)===null:spots.every((s)=>reusable(s)))) {
     // a bundle of tracks where the worker has not yet confirmed the guess: there it is often
     // refused for what the page cannot see, so the ghost stays as it was until the answer (if it
     // was by the pointer; else none)
@@ -589,12 +598,12 @@ export function checkGhost(tk: Tools) {
   // a track the worker refused a few px away is not asked again, so while the pointer moves each
   // new spot's answer gets further down the list
   const trial=(s:Spot)=>{
-    const k=known(s);
+    const k=reusable(s);
     return k ? Promise.resolve(k) : new Promise<string[]|null>((res)=>tk.client.checkStation(atOf(s),platform,(ok,issues)=>{
       // refusals the layout explains depend on the spot; the layout finds those itself, and a split
       // refused where the layout finds no room is by a node, not on a ramp (T-1870)
       const byNode=issues.includes("SplitPoint") && layoutIssues(cand(s),platform,lay).length>0;
-      if (ok || !issues.every((i)=>LAYOUT_ISSUES.has(i) || (i==="SplitPoint" && byNode))) tried.set(id(s),{issues:ok?null:issues,lx:s.lx,ly:s.ly});
+      if (ok || issues.includes("PlatformCrossing") || !issues.every((i)=>LAYOUT_ISSUES.has(i) || (i==="SplitPoint" && byNode))) tried.set(id(s),{issues:ok?null:issues,lx:s.lx,ly:s.ly});
       else tried.delete(id(s));
       res(ok?null:issues);
     }));
