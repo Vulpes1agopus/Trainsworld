@@ -557,40 +557,42 @@ export function checkGhost(tk: Tools) {
   const platform=tk.platFor(h), lay=layout(tk, w);
   const id=(s:Spot)=>s.kind==="node"?`n${s.node}`:`e${s.edge}`;
   const scope=`${platform}:${w.version}:${stationOneTrack.peek()}`;
+  const previous=tk.tried.scope===scope ? tk.shown : null;
   if (tk.tried.scope!==scope) tk.tried={scope,at:new Map()};
   const tried=tk.tried.at;
-  // the worker's answer for tk track from a spot within KNOWN_PX of tk one: a refusal the
-  // layout cannot explain stands for tk spot; a spot taken there still has the layout checked
+  const nearby=(a:Pick<Spot,"lx"|"ly">,b:Spot,px=KNOWN_PX)=>{
+    const [ax,ay]=tk.screen(a.lx,a.ly), [bx,by]=tk.screen(b.lx,b.ly);
+    return Math.hypot(ax-bx,ay-by)<=px;
+  };
+  // A move along the same track can take a platform clear of a ramp or crossing, so those
+  // warnings can be shown while waiting but never stand in for a new worker check.
+  const needsCheck=(issues:string[]|null|undefined)=>
+    !!issues?.some((i)=>i==="PlatformCrossing" || i==="PlatformNotLevel");
   const known=(s:Spot)=>{
     const r=tried.get(id(s));
-    if (!r) return undefined;
-    const [ax,ay]=tk.screen(r.lx,r.ly), [bx,by]=tk.screen(s.lx,s.ly);
-    return Math.hypot(ax-bx,ay-by)<=KNOWN_PX ? r.issues : undefined;
+    return r && nearby(r,s) ? r.issues : undefined;
   };
   const reusable=(s:Spot)=>{
     const issues=known(s);
-    return issues?.includes("PlatformCrossing") ? undefined : issues;
+    return needsCheck(issues) ? undefined : issues;
   };
   const cand=(s:Spot):Candidate=>s.kind==="node"?{kind:"node",node:s.node}:{kind:"edge",edge:s.edge,frac:fractionAlong(n.edgePts.get(s.edge)??[],s.lx,s.ly)};
   const roomOf=(s:Spot)=>roomSnap(tk, s);
   const g=likelyFirst(spots,(s)=>reusable(s)||layoutIssues(cand(s),platform,lay),roomOf);
   let guess:Verdict={key,spot:g.spot??spots[0],ok:!!g.spot,why:g.spot?"":describeIssues(g.issues,undefined,undefined,true)||tr("tools.cannotPlace")};
-  const crossing=g.spot && known(g.spot);
-  if (crossing?.includes("PlatformCrossing")) {
-    // The drawn crossing marks can lag the worker. Keep its warning while checking the new spot,
-    // since a small move can also carry the platform clear of the crossing.
-    guess={...guess,ok:false,why:describeIssues(crossing,undefined,undefined,true)||tr("tools.cannotPlace"),held:true};
+  const checked=g.spot && known(g.spot), old=previous?.spot;
+  const warning=needsCheck(checked) ? checked
+    : old && g.spot && id(old)===id(g.spot) && nearby(old,g.spot,2*KNOWN_PX) ? previous?.issues : undefined;
+  if (warning && needsCheck(warning)) {
+    // Consecutive small moves can get ahead of the last worker reply. Carry the warning
+    // forward from the previous drawing until a check of the current spot replaces it.
+    guess={...guess,ok:false,why:describeIssues(warning,undefined,undefined,true),held:true,issues:warning};
   } else if (spots.length>=HOLD_AT && !(g.spot?reusable(g.spot)===null:spots.every((s)=>reusable(s)))) {
     // a bundle of tracks where the worker has not yet confirmed the guess: there it is often
     // refused for what the page cannot see, so the ghost stays as it was until the answer (if it
     // was by the pointer; else none)
-    const was=tk.shown, at=was?.spot;
-    let near=false;
-    if (at) {
-      const [ax,ay]=tk.screen(at.lx,at.ly), [bx,by]=tk.screen(h.lx,h.ly);
-      near=Math.hypot(ax-bx,ay-by)<=SNAP_EDGE_PX;
-    }
-    guess=near&&was ? {...was,key,held:true} : {key,spot:null,ok:true,why:"",held:true};
+    const was=tk.shown;
+    guess=was?.spot&&nearby(was.spot,h,SNAP_EDGE_PX) ? {...was,key,held:true} : {key,spot:null,ok:true,why:"",held:true};
   }
   tk.guess=guess;
   const one=tk.oneAt();
@@ -603,7 +605,7 @@ export function checkGhost(tk: Tools) {
       // refusals the layout explains depend on the spot; the layout finds those itself, and a split
       // refused where the layout finds no room is by a node, not on a ramp (T-1870)
       const byNode=issues.includes("SplitPoint") && layoutIssues(cand(s),platform,lay).length>0;
-      if (ok || issues.includes("PlatformCrossing") || !issues.every((i)=>LAYOUT_ISSUES.has(i) || (i==="SplitPoint" && byNode))) tried.set(id(s),{issues:ok?null:issues,lx:s.lx,ly:s.ly});
+      if (ok || needsCheck(issues) || !issues.every((i)=>LAYOUT_ISSUES.has(i) || (i==="SplitPoint" && byNode))) tried.set(id(s),{issues:ok?null:issues,lx:s.lx,ly:s.ly});
       else tried.delete(id(s));
       res(ok?null:issues);
     }));
@@ -611,7 +613,7 @@ export function checkGhost(tk: Tools) {
   void firstAccepted(spots,trial,roomOf,()=>key!==tk.guess?.key).then(({spot,issues})=>{
     if (key!==tk.guess?.key) return; // a newer spot is already asked
     const why=spot?"":describeIssues(issues,undefined,undefined,true)||tr("tools.cannotPlace");
-    tk.answer={key,spot:spot??(guess.held?spots[0]:guess.spot),ok:!!spot,why};
+    tk.answer={key,spot:spot??(guess.held?spots[0]:guess.spot),ok:!!spot,why,issues};
     if (tool.peek()==="station" && (tk.answer.ok!==guess.ok || tk.answer.why!==guess.why || tk.answer.spot!==guess.spot)) tk.place();
   });
 }
